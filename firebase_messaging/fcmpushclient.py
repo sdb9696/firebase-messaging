@@ -84,18 +84,26 @@ class FcmPushClientRunState(Enum):
     STOPPED = (8,)
 
 
+class MissingHeaderParameterError(ValueError):
+    """A Crypto-Key or Encryption header lacks a required parameter."""
+
+
 def _header_param(header: str, name: str) -> str:
     """Return one parameter of a Crypto-Key or Encryption header.
 
     Senders may add parameters (``dh=...;p256ecdsa=...``), so slicing off the
     prefix would glue two keys together. Parameter names are matched
-    case-insensitively and whitespace around ``=`` is ignored.
+    case-insensitively, whitespace around ``=`` is ignored and one pair of
+    surrounding double quotes is stripped from the value.
     """
     for part in header.replace(",", ";").split(";"):
         key, _, value = part.partition("=")
         if key.strip().lower() == name.lower():
-            return value.strip()
-    raise ValueError(f"no {name}= parameter in header")
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1].strip()
+            return value
+    raise MissingHeaderParameterError(f"no {name}= parameter in header")
 
 
 @dataclass
@@ -623,6 +631,11 @@ class FcmPushClient:  # pylint:disable=too-many-instance-attributes
             # reconnect, so log it and ack it anyway.
             try:
                 self._handle_data_message(msg)
+            except MissingHeaderParameterError as ex:
+                # Expected for pushes that are not Web Push encrypted.
+                self._log_warn_with_limit(
+                    "Skipping data message without encryption parameters: %s", ex
+                )
             except Exception:
                 _logger.exception(
                     "Dropping data message %s (crypto-key=%r, encryption=%r)",

@@ -9,7 +9,11 @@ from cryptography.hazmat.primitives.serialization import load_der_private_key
 from http_ece import encrypt
 
 from firebase_messaging import FcmPushClient, FcmPushClientConfig, FcmRegisterConfig
-from firebase_messaging.fcmpushclient import FcmPushClientRunState, _header_param
+from firebase_messaging.fcmpushclient import (
+    FcmPushClientRunState,
+    MissingHeaderParameterError,
+    _header_param,
+)
 from firebase_messaging.proto.mcs_pb2 import (
     Close,
     DataMessageStanza,
@@ -298,15 +302,20 @@ def _encrypted_message(crypto_key, encryption, salt, raw_data, credentials):
         ("p256ecdsa = BBB ; dh\t=\tAAA", "dh", "AAA"),
         ("DH=AAA", "dh", "AAA"),
         ("Salt=SSS==;RS=4096", "salt", "SSS=="),
+        ('dh="AAA"', "dh", "AAA"),
+        ('p256ecdsa="BBB";dh = " AAA "', "dh", "AAA"),
+        ('salt="SSS==";rs=4096', "salt", "SSS=="),
+        ("dh=AAA;p256ecdsa=BBB", "p256ecdsa", "BBB"),
     ],
 )
 def test_header_param(header, name, expected):
     assert _header_param(header, name) == expected
 
 
-def test_header_param_missing():
-    with pytest.raises(ValueError, match="dh="):
-        _header_param("p256ecdsa=BBB", "dh")
+@pytest.mark.parametrize("header", ["p256ecdsa=BBB", "", "dhx=AAA"])
+def test_header_param_missing(header):
+    with pytest.raises(MissingHeaderParameterError, match="dh="):
+        _header_param(header, "dh")
 
 
 async def test_data_message_with_multi_segment_headers():
@@ -345,3 +354,62 @@ async def test_undecryptable_data_message_is_acked(caplog):
 
     assert dms.persistent_id in pr.persistent_ids
     assert "Dropping data message" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("crypto_key", "encryption"),
+    [
+        ("p256ecdsa=BBB", "salt=SSS"),
+        ("dh=AAA", "rs=4096"),
+        ("p256ecdsa=BBB", "rs=4096"),
+    ],
+)
+@pytest.mark.parametrize("selective_acks", [False, True])
+async def test_missing_dh_or_salt_is_acked_with_one_warning(
+    crypto_key, encryption, selective_acks, caplog, mocker
+):
+    credentials = load_fixture_as_dict("credentials.json")
+    dms = load_fixture_as_msg("data_message_stanza.json", DataMessageStanza)
+    _set_app_data(dms, "crypto-key", crypto_key)
+    _set_app_data(dms, "encryption", encryption)
+    pr = FcmPushClient(
+        None,
+        FcmRegisterConfig("project-1234", "bar", "foobar", "foobar"),
+        credentials,
+        config=FcmPushClientConfig(
+            send_selective_acknowledgements=selective_acks, log_warn_limit=1
+        ),
+    )
+    send_ack = mocker.patch.object(pr, "_send_selective_ack")
+    await pr._handle_message(dms)
+    await pr._handle_message(dms)
+
+    assert pr.persistent_ids == [dms.persistent_id] * 2
+    assert send_ack.await_count == (2 if selective_acks else 0)
+    warnings = [
+        r for r in caplog.records if "without encryption parameters" in r.message
+    ]
+    assert len(warnings) == 1
+    assert "Dropping data message" not in caplog.text
+
+
+async def test_data_message_with_quoted_headers():
+    credentials = load_fixture_as_dict("credentials.json")
+    salt = b"0123456789abcdef"
+    salt_str = urlsafe_b64encode(salt).decode("ascii").rstrip("=")
+    dms = _encrypted_message(
+        f'p256ecdsa="{SENDER_PUB}";dh="{SENDER_PUB}"',
+        f'rs=4096;salt="{salt_str}"',
+        salt,
+        b'{ "foo" : "bar" }',
+        credentials,
+    )
+    received = []
+    pr = FcmPushClient(
+        lambda ntf, psid, obj=None: received.append(ntf),
+        FcmRegisterConfig("project-1234", "bar", "foobar", "foobar"),
+        credentials,
+    )
+    pr._handle_data_message(dms)
+
+    assert received == [{"foo": "bar"}]
