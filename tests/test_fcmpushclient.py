@@ -199,7 +199,8 @@ async def test_heartbeat_send(logged_in_push_client, fake_mcs_endpoint, mocker, 
     )
 
 
-async def test_decrypt():
+@pytest.mark.parametrize("pad", [False, True], ids=["unpadded", "padded"])
+async def test_decrypt(pad):
     def get_app_data_by_key(msg, key):
         for x in msg.app_data:
             if x.key == key:
@@ -246,8 +247,10 @@ async def test_decrypt():
 
     set_app_data_by_key(dms, "crypto-key", "dh=" + sender_pub)
 
+    crypto_key_str = sender_pub + "=" if pad else sender_pub
+    salt_str = salt_str if pad else salt_str.rstrip("=")
     raw_data_decrypted = FcmPushClient._decrypt_raw_data(
-        credentials, sender_pub + "=", salt_str, raw_data_encrypted
+        credentials, crypto_key_str, salt_str, raw_data_encrypted
     )
 
     assert raw_data_decrypted == raw_data
