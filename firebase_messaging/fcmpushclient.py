@@ -73,6 +73,11 @@ class ErrorType(Enum):
     NOTIFY = 4
 
 
+def _urlsafe_b64decode_unpadded(value: str) -> bytes:
+    """Decode base64url that may or may not carry ``=`` padding."""
+    return urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
 class FcmPushClientRunState(Enum):
     CREATED = (1,)
     STARTING_TASKS = (2,)
@@ -378,8 +383,8 @@ class FcmPushClient:  # pylint:disable=too-many-instance-attributes
         salt_str: str,
         raw_data: bytes,
     ) -> bytes:
-        crypto_key = urlsafe_b64decode(crypto_key_str.encode("ascii"))
-        salt = urlsafe_b64decode(salt_str.encode("ascii"))
+        crypto_key = _urlsafe_b64decode_unpadded(crypto_key_str)
+        salt = _urlsafe_b64decode_unpadded(salt_str)
         der_data_str = credentials["keys"]["private"]
         der_data = urlsafe_b64decode(der_data_str.encode("ascii") + b"========")
         secret_str = credentials["keys"]["secret"]
